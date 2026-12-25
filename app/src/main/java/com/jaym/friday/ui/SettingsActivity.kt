@@ -2,6 +2,7 @@ package com.jaym.friday.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -69,12 +70,22 @@ class SettingsActivity : ComponentActivity() {
                                 )
                             } else {
                                 try {
-    val intent = Intent(this@SettingsActivity, FridayCoreService::class.java)
-    startForegroundService(intent)
-    statusText = "Service started: ${selectedVoice.name} / ${banterLevel.name}"
-} catch (e: Exception) {
-    statusText = "Service error: ${e.message}"
-}
+                                    val serviceIntent = Intent(
+                                        this@SettingsActivity,
+                                        FridayCoreService::class.java
+                                    ).apply {
+                                        putExtra("voice", selectedVoice.name)
+                                        putExtra("banter", banterLevel.name)
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        startForegroundService(serviceIntent)
+                                    } else {
+                                        startService(serviceIntent)
+                                    }
+                                    statusText = "Service started: ${selectedVoice.name} / ${banterLevel.name}"
+                                } catch (e: Exception) {
+                                    statusText = "Service error: ${e.message}"
+                                }
                             }
                         }) {
                             Text("Check Overlay & Prep FRIDAY")
