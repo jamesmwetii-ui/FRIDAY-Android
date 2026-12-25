@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.jaym.friday.core.BanterLevel
 import com.jaym.friday.core.FridayVoice
+import com.jaym.friday.service.FridayCoreService
 
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,7 +68,13 @@ class SettingsActivity : ComponentActivity() {
                                     )
                                 )
                             } else {
-                                statusText = "Overlay granted: ${selectedVoice.name} / ${banterLevel.name}"
+                                try {
+    val intent = Intent(this@SettingsActivity, FridayCoreService::class.java)
+    startForegroundService(intent)
+    statusText = "Service started: ${selectedVoice.name} / ${banterLevel.name}"
+} catch (e: Exception) {
+    statusText = "Service error: ${e.message}"
+}
                             }
                         }) {
                             Text("Check Overlay & Prep FRIDAY")
