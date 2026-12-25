@@ -53,7 +53,8 @@ class FridayCoreService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("FRIDAY")
             .setContentText(text)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+
             .setOngoing(true)
             .build()
     }
