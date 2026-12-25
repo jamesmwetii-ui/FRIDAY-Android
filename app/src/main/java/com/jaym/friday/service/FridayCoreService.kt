@@ -19,7 +19,10 @@ class FridayCoreService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = buildNotification()
+        val voice = intent?.getStringExtra("voice") ?: "DEFAULT"
+        val banter = intent?.getStringExtra("banter") ?: "OFF"
+        val notification = buildNotification("Active · $voice / $banter")
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -46,10 +49,10 @@ class FridayCoreService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(text: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("FRIDAY")
-            .setContentText("Foreground service active")
+            .setContentText(text)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()
