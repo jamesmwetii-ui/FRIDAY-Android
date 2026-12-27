@@ -1,16 +1,21 @@
 package com.jaym.friday.service
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,18 +29,21 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
-import android.widget.TextView
+import android.view.animation.LinearInterpolator
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.net.URLEncoder
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
 
 class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
     private var windowManager: WindowManager? = null
-    private var hudView: TextView? = null
+    private var hudView: FridayHudView? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
@@ -84,7 +92,7 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        showOrUpdateHud("FRIDAY · $currentBanter")
+        showOrUpdateHud(HudState.IDLE)
         startHandsFreeListening()
         return START_STICKY
     }
@@ -107,7 +115,7 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
     private fun openCommandWindow(greeting: String? = null) {
         commandWindowDeadlineMs = System.currentTimeMillis() + 30_000L
-        showOrUpdateHud("FRIDAY · ACTIVE (30s)")
+        showOrUpdateHud(HudState.ACTIVE)
         greeting?.let { speak(it) }
     }
 
@@ -118,14 +126,14 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic || !SpeechRecognizer.isRecognitionAvailable(this)) {
-            showOrUpdateHud("FRIDAY · MIC OFF")
+            showOrUpdateHud(HudState.MIC_OFF)
             return
         }
 
         mainHandler.post {
             if (isDestroyed || isListening) return@post
             if (!isInCommandWindow()) {
-                showOrUpdateHud("FRIDAY · $currentBanter")
+                showOrUpdateHud(HudState.IDLE)
             }
 
             if (speechRecognizer == null) {
@@ -136,20 +144,25 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
                         }
 
                         override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
+                        override fun onRmsChanged(rmsdB: Float) {
+                            hudView?.setAudioLevel(rmsdB)
+                        }
                         override fun onBufferReceived(buffer: ByteArray?) {}
                         override fun onEndOfSpeech() {
                             isListening = false
+                            hudView?.setAudioLevel(0f)
                         }
 
                         override fun onError(error: Int) {
                             isListening = false
+                            hudView?.setAudioLevel(0f)
                             val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 600L
                             scheduleRestart(delay)
                         }
 
                         override fun onResults(results: Bundle?) {
                             isListening = false
+                            hudView?.setAudioLevel(0f)
                             val heard = results
                                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                 ?.firstOrNull()
@@ -230,7 +243,7 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
         when {
             cmd.contains("stop listening") || cmd.contains("go to sleep") -> {
                 commandWindowDeadlineMs = 0L
-                showOrUpdateHud("FRIDAY · $currentBanter")
+                showOrUpdateHud(HudState.IDLE)
                 speak("Standing by.")
             }
 
@@ -276,7 +289,6 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             }
 
             else -> {
-                // Local fallback: trigger web search for open-ended queries until an LLM API is wired
                 searchWeb(cmd)
             }
         }
@@ -361,36 +373,37 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String) {
         if (!ttsReady) return
+        showOrUpdateHud(HudState.SPEAKING)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_reply")
+        mainHandler.postDelayed({
+            if (isInCommandWindow()) {
+                showOrUpdateHud(HudState.ACTIVE)
+            } else {
+                showOrUpdateHud(HudState.IDLE)
+            }
+        }, 2500L)
     }
 
-    private fun showOrUpdateHud(label: String) {
+    private fun showOrUpdateHud(state: HudState) {
         if (!Settings.canDrawOverlays(this)) return
         val wm = windowManager ?: return
 
         val existing = hudView
         if (existing != null) {
-            existing.text = label
-            existing.contentDescription = "$currentVoice / $currentBanter"
+            existing.setState(state)
+            existing.contentDescription = "F.R.I.D.A.Y. $currentVoice / $currentBanter"
             return
         }
 
-        val pill = TextView(this).apply {
-            text = label
-            contentDescription = "$currentVoice / $currentBanter"
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setPadding(28, 14, 28, 14)
-            background = GradientDrawable().apply {
-                cornerRadius = 999f
-                setColor(Color.parseColor("#CC141824"))
-                setStroke(2, Color.parseColor("#667C4DFF"))
-            }
+        val sizePx = (140 * resources.displayMetrics.density).toInt()
+        val hud = FridayHudView(this).apply {
+            setState(state)
+            contentDescription = "F.R.I.D.A.Y. $currentVoice / $currentBanter"
         }
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            sizePx,
+            sizePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -405,7 +418,7 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
         var startX = 0
         var startY = 0
 
-        pill.setOnTouchListener { v, event ->
+        hud.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
@@ -424,12 +437,13 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             }
         }
 
-        wm.addView(pill, params)
-        hudView = pill
+        wm.addView(hud, params)
+        hudView = hud
     }
 
     private fun removeHud() {
         hudView?.let { view ->
+            view.stopAnimation()
             try {
                 windowManager?.removeView(view)
             } catch (_: Exception) {
@@ -457,6 +471,159 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
+    }
+
+    enum class HudState { IDLE, ACTIVE, SPEAKING, MIC_OFF }
+
+    private class FridayHudView(context: Context) : View(context) {
+
+        private var angle = 0f
+        private var pulse = 0f
+        private var audioBoost = 0f
+        private var hudState = HudState.IDLE
+
+        private val cyanBright = Color.parseColor("#55E6FF")
+        private val cyanMid = Color.parseColor("#1AA3CC")
+        private val cyanDim = Color.parseColor("#661A8FB3")
+        private val amber = Color.parseColor("#FFC42E")
+        private val redOff = Color.parseColor("#FF5252")
+
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#B004101A")
+        }
+
+        private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            color = cyanBright
+        }
+
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setShadowLayer(12f, 0f, 0f, cyanBright)
+        }
+
+        private val rect = RectF()
+
+        private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 8000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                angle = it.animatedValue as Float
+                pulse = (sin(Math.toRadians((angle * 4).toDouble())).toFloat() + 1f) * 0.5f
+                invalidate()
+            }
+            start()
+        }
+
+        fun setState(state: HudState) {
+            hudState = state
+            animator.duration = when (state) {
+                HudState.SPEAKING -> 2200L
+                HudState.ACTIVE -> 3800L
+                HudState.MIC_OFF -> 12000L
+                HudState.IDLE -> 8000L
+            }
+            invalidate()
+        }
+
+        fun setAudioLevel(rmsDb: Float) {
+            audioBoost = ((rmsDb.coerceIn(0f, 10f)) / 10f) * 6f
+        }
+
+        fun stopAnimation() {
+            animator.cancel()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxR = minOf(cx, cy) - 10f
+            val primaryColor = if (hudState == HudState.MIC_OFF) redOff else cyanBright
+            val accentColor = when (hudState) {
+                HudState.SPEAKING -> cyanBright
+                HudState.ACTIVE -> amber
+                HudState.MIC_OFF -> redOff
+                HudState.IDLE -> amber
+            }
+
+            // Inner dark backdrop circle so F.R.I.D.A.Y. stays crisp over any wallpaper
+            canvas.drawCircle(cx, cy, maxR * 0.62f, corePaint)
+
+            // Outer glowing segmented arc
+            val outerR = maxR * 0.94f + (audioBoost * 0.35f)
+            rect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+            ringPaint.color = primaryColor
+            ringPaint.strokeWidth = 6f
+            canvas.save()
+            canvas.rotate(angle, cx, cy)
+            canvas.drawArc(rect, 0f, 110f, false, ringPaint)
+            canvas.drawArc(rect, 130f, 90f, false, ringPaint)
+            canvas.drawArc(rect, 240f, 100f, false, ringPaint)
+            canvas.restore()
+
+            // Thick glowing inner cyan band
+            val bandR = maxR * 0.78f
+            rect.set(cx - bandR, cy - bandR, cx + bandR, cy + bandR)
+            ringPaint.color = cyanMid
+            ringPaint.strokeWidth = 14f + (pulse * 3f)
+            ringPaint.alpha = if (hudState == HudState.SPEAKING) 210 else 135
+            canvas.save()
+            canvas.rotate(-angle * 0.7f, cx, cy)
+            canvas.drawArc(rect, 10f, 150f, false, ringPaint)
+            canvas.drawArc(rect, 195f, 125f, false, ringPaint)
+            canvas.restore()
+            ringPaint.alpha = 255
+
+            // Amber accent arc
+            val amberR = maxR * 0.66f
+            rect.set(cx - amberR, cy - amberR, cx + amberR, cy + amberR)
+            ringPaint.color = accentColor
+            ringPaint.strokeWidth = 5f
+            canvas.save()
+            canvas.rotate(angle * 1.4f, cx, cy)
+            canvas.drawArc(rect, 150f, 75f, false, ringPaint)
+            canvas.drawArc(rect, 315f, 25f, false, ringPaint)
+            canvas.restore()
+
+            // Radial tick marks
+            tickPaint.color = primaryColor
+            val tickInner = maxR * 0.82f
+            val tickOuter = maxR * 0.90f
+            canvas.save()
+            canvas.rotate(-angle * 0.35f, cx, cy)
+            for (i in 0 until 36) {
+                val rad = Math.toRadians((i * 10).toDouble())
+                val sx = cx + (cos(rad) * tickInner).toFloat()
+                val sy = cy + (sin(rad) * tickInner).toFloat()
+                val ex = cx + (cos(rad) * tickOuter).toFloat()
+                val ey = cy + (sin(rad) * tickOuter).toFloat()
+                tickPaint.alpha = if (i % 3 == 0) 230 else 110
+                canvas.drawLine(sx, sy, ex, ey, tickPaint)
+            }
+            canvas.restore()
+
+            // Thin inner ring around label
+            ringPaint.color = cyanDim
+            ringPaint.strokeWidth = 2.5f
+            canvas.drawCircle(cx, cy, maxR * 0.56f, ringPaint)
+
+            // Center label: F.R.I.D.A.Y.
+            textPaint.setShadowLayer(12f, 0f, 0f, primaryColor)
+            textPaint.textSize = maxR * 0.24f
+            val textOffset = (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText("F.R.I.D.A.Y.", cx, cy - textOffset, textPaint)
+        }
     }
 
     companion object {
