@@ -63,11 +63,13 @@ class FridayCoreService : Service() {
         val existing = hudView
         if (existing is TextView) {
             existing.text = "FRIDAY · $banter"
+            existing.contentDescription = "$voice / $banter"
             return
         }
 
         val pill = TextView(this).apply {
             text = "FRIDAY · $banter"
+            contentDescription = "$voice / $banter"
             setTextColor(Color.WHITE)
             textSize = 12f
             setPadding(28, 14, 28, 14)
@@ -116,7 +118,6 @@ class FridayCoreService : Service() {
 
         wm.addView(pill, params)
         hudView = pill
-        contentDescription = voice
     }
 
     private fun removeHud() {
