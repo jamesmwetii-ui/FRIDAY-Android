@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,11 +24,12 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
 
 class FridayCoreService : Service(), TextToSpeech.OnInitListener {
@@ -43,6 +45,7 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
     private var currentBanter = "WITTY"
     private var isListening = false
     private var isDestroyed = false
+    private var commandWindowDeadlineMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -100,6 +103,14 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun isInCommandWindow(): Boolean = System.currentTimeMillis() < commandWindowDeadlineMs
+
+    private fun openCommandWindow(greeting: String? = null) {
+        commandWindowDeadlineMs = System.currentTimeMillis() + 30_000L
+        showOrUpdateHud("FRIDAY · ACTIVE (30s)")
+        greeting?.let { speak(it) }
+    }
+
     private fun startHandsFreeListening() {
         if (isDestroyed) return
         val hasMic = ContextCompat.checkSelfPermission(
@@ -113,6 +124,10 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
         mainHandler.post {
             if (isDestroyed || isListening) return@post
+            if (!isInCommandWindow()) {
+                showOrUpdateHud("FRIDAY · $currentBanter")
+            }
+
             if (speechRecognizer == null) {
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                     setRecognitionListener(object : RecognitionListener {
@@ -129,17 +144,22 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
                         override fun onError(error: Int) {
                             isListening = false
-                            scheduleRestart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 600L)
+                            val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 600L
+                            scheduleRestart(delay)
                         }
 
                         override fun onResults(results: Bundle?) {
                             isListening = false
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val heard = matches?.firstOrNull()?.lowercase(Locale.US).orEmpty()
-                            if (heard.contains("friday")) {
-                                handleCommand(heard)
+                            val heard = results
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+
+                            if (heard.isNotEmpty()) {
+                                routeUtterance(heard)
                             }
-                            scheduleRestart(500L)
+                            scheduleRestart(350L)
                         }
 
                         override fun onPartialResults(partialResults: Bundle?) {}
@@ -148,14 +168,14 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
                 }
             }
 
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            val recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             }
 
             try {
-                speechRecognizer?.startListening(intent)
+                speechRecognizer?.startListening(recognizerIntent)
             } catch (_: Exception) {
                 isListening = false
                 scheduleRestart(1000L)
@@ -165,28 +185,147 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
     private fun scheduleRestart(delayMs: Long) {
         if (isDestroyed) return
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({ startHandsFreeListening() }, delayMs)
     }
 
-    private fun handleCommand(heard: String) {
-        val reply = when {
-            heard.contains("time") -> {
-                val cal = java.util.Calendar.getInstance()
-                val hour = cal.get(java.util.Calendar.HOUR)
-                val min = cal.get(java.util.Calendar.MINUTE)
-                val amPm = if (cal.get(java.util.Calendar.AM_PM) == java.util.Calendar.AM) "AM" else "PM"
-                "It's $hour:${min.toString().padStart(2, '0')} $amPm."
+    private fun routeUtterance(raw: String) {
+        val lower = raw.lowercase(Locale.US)
+        val wokeNow = lower.contains("friday")
+
+        if (wokeNow) {
+            val afterWake = lower.substringAfter("friday").trim(' ', ',', '.', '?')
+            if (afterWake.isEmpty()) {
+                openCommandWindow(
+                    when (currentBanter) {
+                        "ROAST" -> "Yes, I'm awake. Make it quick."
+                        "OFF" -> "Listening."
+                        else -> "At your service, boss."
+                    }
+                )
+                return
             }
-            heard.contains("status") -> "All systems nominal, boss."
-            else -> when (currentBanter) {
-                "ROAST" -> "You called? Try making it interesting this time."
-                "OFF" -> "Yes, listening."
-                else -> "At your service, boss."
+            openCommandWindow()
+            executeCommand(afterWake)
+            return
+        }
+
+        if (isInCommandWindow()) {
+            executeCommand(lower)
+        }
+    }
+
+    private fun executeCommand(cmd: String) {
+        if (
+            cmd.contains("unlock") ||
+            cmd.contains("password") ||
+            cmd.contains("passcode") ||
+            cmd.contains("pin") ||
+            cmd.contains("biometric")
+        ) {
+            speak("Negative. I won't unlock your device or handle passwords.")
+            return
+        }
+
+        when {
+            cmd.contains("stop listening") || cmd.contains("go to sleep") -> {
+                commandWindowDeadlineMs = 0L
+                showOrUpdateHud("FRIDAY · $currentBanter")
+                speak("Standing by.")
+            }
+
+            cmd.contains("hear") -> {
+                speak(
+                    when (currentBanter) {
+                        "ROAST" -> "Loud and clear. Try not to mumble next time."
+                        "OFF" -> "Yes, I can hear you."
+                        else -> "Loud and clear, boss."
+                    }
+                )
+            }
+
+            cmd.contains("time") -> {
+                val cal = Calendar.getInstance()
+                val hour = cal.get(Calendar.HOUR).let { if (it == 0) 12 else it }
+                val min = cal.get(Calendar.MINUTE).toString().padStart(2, '0')
+                val amPm = if (cal.get(Calendar.AM_PM) == Calendar.AM) "AM" else "PM"
+                speak("It's $hour:$min $amPm.")
+            }
+
+            cmd.contains("status") -> speak("All systems nominal, boss.")
+
+            cmd.startsWith("open settings") || cmd == "settings" -> {
+                launchSystemIntent(Intent(Settings.ACTION_SETTINGS), "Opening settings.")
+            }
+
+            cmd.startsWith("open ") -> {
+                val target = cmd.removePrefix("open ").trim()
+                if (!launchAppByName(target)) {
+                    searchWeb(target)
+                }
+            }
+
+            cmd.contains("search ") || cmd.contains("look up ") || cmd.contains("google ") -> {
+                val query = cmd
+                    .replace("search for", "")
+                    .replace("search", "")
+                    .replace("look up", "")
+                    .replace("google", "")
+                    .trim()
+                searchWeb(query.ifEmpty { cmd })
+            }
+
+            else -> {
+                // Local fallback: trigger web search for open-ended queries until an LLM API is wired
+                searchWeb(cmd)
             }
         }
-        showOrUpdateHud("FRIDAY · SPEAKING")
-        speak(reply)
-        mainHandler.postDelayed({ showOrUpdateHud("FRIDAY · $currentBanter") }, 2500L)
+    }
+
+    private fun launchAppByName(spokenName: String): Boolean {
+        val pm = packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launchIntent, 0)
+        val match = apps.firstOrNull { info ->
+            val label = info.loadLabel(pm)?.toString()?.lowercase(Locale.US).orEmpty()
+            label.contains(spokenName) || spokenName.contains(label)
+        } ?: return false
+
+        val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return false
+
+        return try {
+            startActivity(intent)
+            speak("Opening ${match.loadLabel(pm)}.")
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun launchSystemIntent(intent: Intent, spokenReply: String) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(intent)
+            speak(spokenReply)
+        } catch (_: Exception) {
+            speak("Couldn't open that screen.")
+        }
+    }
+
+    private fun searchWeb(query: String) {
+        if (query.isBlank()) return
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+            speak("Searching for $query.")
+        } catch (_: Exception) {
+            speak("Unable to open browser right now.")
+        }
     }
 
     private fun applyVoicePreset(preset: String) {
