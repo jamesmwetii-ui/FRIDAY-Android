@@ -55,6 +55,18 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
     private var isDestroyed = false
     private var commandWindowDeadlineMs = 0L
 
+    private val appAliases = mapOf(
+        "chrome" to "com.android.chrome",
+        "youtube" to "com.google.android.youtube",
+        "gmail" to "com.google.android.gm",
+        "maps" to "com.google.android.apps.maps",
+        "whatsapp" to "com.whatsapp",
+        "instagram" to "com.instagram.android",
+        "tiktok" to "com.zhiliaoapp.musically",
+        "camera" to "com.android.camera",
+        "files" to "com.android.documentsui"
+    )
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -228,7 +240,12 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun executeCommand(cmd: String) {
+    private fun executeCommand(rawCmd: String) {
+        val cmd = rawCmd
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
         if (
             cmd.contains("unlock") ||
             cmd.contains("password") ||
@@ -267,23 +284,25 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
             cmd.contains("status") -> speak("All systems nominal, boss.")
 
-            cmd.startsWith("open settings") || cmd == "settings" -> {
+            cmd == "settings" || cmd.startsWith("open settings") || cmd.startsWith("launch settings") -> {
                 launchSystemIntent(Intent(Settings.ACTION_SETTINGS), "Opening settings.")
             }
 
-            cmd.startsWith("open ") -> {
-                val target = cmd.removePrefix("open ").trim()
-                if (!launchAppByName(target)) {
-                    searchWeb(target)
+            cmd.startsWith("open ") || cmd.startsWith("launch ") -> {
+                val target = cmd.removePrefix("open ").removePrefix("launch ").trim()
+                if (target.contains("setting")) {
+                    launchSystemIntent(Intent(Settings.ACTION_SETTINGS), "Opening settings.")
+                } else if (!launchAppByName(target)) {
+                    speak("I couldn't find $target installed on this device.")
                 }
             }
 
-            cmd.contains("search ") || cmd.contains("look up ") || cmd.contains("google ") -> {
+            cmd.startsWith("search ") || cmd.startsWith("look up ") || cmd.startsWith("google ") -> {
                 val query = cmd
-                    .replace("search for", "")
-                    .replace("search", "")
-                    .replace("look up", "")
-                    .replace("google", "")
+                    .removePrefix("search for ")
+                    .removePrefix("search ")
+                    .removePrefix("look up ")
+                    .removePrefix("google ")
                     .trim()
                 searchWeb(query.ifEmpty { cmd })
             }
@@ -296,11 +315,29 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
 
     private fun launchAppByName(spokenName: String): Boolean {
         val pm = packageManager
+
+        appAliases.entries.firstOrNull { (name, _) ->
+            spokenName == name || spokenName.contains(name)
+        }?.let { (name, pkg) ->
+            val aliasIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (aliasIntent != null) {
+                return try {
+                    startActivity(aliasIntent)
+                    speak("Opening $name.")
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+
         val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launchIntent, 0)
         val match = apps.firstOrNull { info ->
             val label = info.loadLabel(pm)?.toString()?.lowercase(Locale.US).orEmpty()
-            label.contains(spokenName) || spokenName.contains(label)
+            label == spokenName || label.contains(spokenName) || spokenName.contains(label)
         } ?: return false
 
         val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
@@ -557,10 +594,8 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
                 HudState.IDLE -> amber
             }
 
-            // Inner dark backdrop circle so F.R.I.D.A.Y. stays crisp over any wallpaper
             canvas.drawCircle(cx, cy, maxR * 0.62f, corePaint)
 
-            // Outer glowing segmented arc
             val outerR = maxR * 0.94f + (audioBoost * 0.35f)
             rect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
             ringPaint.color = primaryColor
@@ -572,7 +607,6 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             canvas.drawArc(rect, 240f, 100f, false, ringPaint)
             canvas.restore()
 
-            // Thick glowing inner cyan band
             val bandR = maxR * 0.78f
             rect.set(cx - bandR, cy - bandR, cx + bandR, cy + bandR)
             ringPaint.color = cyanMid
@@ -585,7 +619,6 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             canvas.restore()
             ringPaint.alpha = 255
 
-            // Amber accent arc
             val amberR = maxR * 0.66f
             rect.set(cx - amberR, cy - amberR, cx + amberR, cy + amberR)
             ringPaint.color = accentColor
@@ -596,7 +629,6 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             canvas.drawArc(rect, 315f, 25f, false, ringPaint)
             canvas.restore()
 
-            // Radial tick marks
             tickPaint.color = primaryColor
             val tickInner = maxR * 0.82f
             val tickOuter = maxR * 0.90f
@@ -613,12 +645,10 @@ class FridayCoreService : Service(), TextToSpeech.OnInitListener {
             }
             canvas.restore()
 
-            // Thin inner ring around label
             ringPaint.color = cyanDim
             ringPaint.strokeWidth = 2.5f
             canvas.drawCircle(cx, cy, maxR * 0.56f, ringPaint)
 
-            // Center label: F.R.I.D.A.Y.
             textPaint.setShadowLayer(12f, 0f, 0f, primaryColor)
             textPaint.textSize = maxR * 0.24f
             val textOffset = (textPaint.descent() + textPaint.ascent()) / 2f
